@@ -164,7 +164,7 @@ const BED_CODES = {
   ],
   E0261: [
     {code:"E0261", desc:"HOSPITAL BED, SEMI-ELECTRIC, WITH ANY TYPE SIDE RAILS, WITH MATTRESS"},
-    {code:"E0272", desc:"MATTRESS, INNERSPRING"},
+    {code:"E0271", desc:"MATTRESS, INNERSPRING"},
     {code:"", desc:""},
     {code:"", desc:""},
   ],
