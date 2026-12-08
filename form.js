@@ -100,8 +100,8 @@ const WC_CRITERIA = [
   "The beneficiary's mobility limitation cannot be sufficiently resolved by the use of an appropriately fitted cane or walker.",
   "The beneficiary's home provides adequate access between rooms, maneuvering space, and surfaces for use of the manual wheelchair that is provided.",
   "Use of a manual wheelchair will significantly improve the beneficiary's ability to participate in MRADLs and the beneficiary will use it on a regular basis in the home.",
-  "The beneficiary can self-propel in a standard wheelchair in the home; and the beneficiary can and does self-propel in a lightweight wheelchair.",
-  "The beneficiary has sufficient upper extremity function and other physical and mental capabilities needed to safely self-propel the manual wheelchair that is provided in the home during a typical day.",
+  "The beneficiary cannot self-propel in a standard wheelchair in the home; and the beneficiary can and does self-propel in a lightweight wheelchair.",
+  "The beneficiary has sufficient upper extremity function and other physical and mental capabilities needed to safely self-propel the manual wheelchair that is provided in the home during a typical day. Limitations of strength, endurance, range of motion, or coordination, presence of pain, or deformity or absence of one or both upper extremities are relevant to the assessment of upper extremity function.",
   "The beneficiary has a caregiver who is available, willing, and able to provide assistance with the wheelchair."
 ];
 
@@ -127,7 +127,7 @@ const WC_CODES = {
     {code:"E0974", desc:"MANUAL WHEELCHAIR ACCESSORY, ANTI-ROLLBACK DEVICE"},
     {code:"E0978", desc:"WHEELCHAIR ACCESSORY, POSITIONING BELT/SAFETY BELT/PELVIC STRAP"},
     {code:"E2601", desc:"GENERAL USE WHEELCHAIR SEAT CUSHION"},
-    {code:"E2611", desc:"POSITIONING WHEELCHAIR BACK CUSHION, WIDTH LESS THAN 22 INCHES, ANY DEPTH"},
+    {code:"E2611", desc:"POSITIONING WHEELCHAIR SEAT CUSHION, WIDTH LESS THAN 22 INCHES, ANY DEPTH"},
     {code:"", desc:""},
   ],
   lightweight: [
@@ -136,7 +136,7 @@ const WC_CODES = {
     {code:"E0974", desc:"MANUAL WHEELCHAIR ACCESSORY, ANTI-ROLLBACK DEVICE"},
     {code:"E0978", desc:"WHEELCHAIR ACCESSORY, POSITIONING BELT/SAFETY BELT/PELVIC STRAP"},
     {code:"E2601", desc:"GENERAL USE WHEELCHAIR SEAT CUSHION"},
-    {code:"E2611", desc:"POSITIONING WHEELCHAIR BACK CUSHION, WIDTH LESS THAN 22 INCHES, ANY DEPTH"},
+    {code:"E2611", desc:"POSITIONING WHEELCHAIR SEAT CUSHION, WIDTH LESS THAN 22 INCHES, ANY DEPTH"},
     {code:"", desc:""},
   ],
   bariatric: [
@@ -145,7 +145,7 @@ const WC_CODES = {
     {code:"E0974", desc:"MANUAL WHEELCHAIR ACCESSORY, ANTI-ROLLBACK DEVICE"},
     {code:"E0978", desc:"WHEELCHAIR ACCESSORY, POSITIONING BELT/SAFETY BELT/PELVIC STRAP"},
     {code:"E2602", desc:"GENERAL USE WHEELCHAIR SEAT CUSHION, BARIATRIC"},
-    {code:"E2612", desc:"POSITIONING WHEELCHAIR BACK CUSHION, BARIATRIC, WIDTH 22 INCHES OR GREATER"},
+    {code:"E2612", desc:"POSITIONING WHEELCHAIR SEAT CUSHION, BARIATRIC, WIDTH 22 INCHES OR GREATER"},
     {code:"", desc:""},
   ]
 };
@@ -164,7 +164,7 @@ const BED_CODES = {
   ],
   E0261: [
     {code:"E0261", desc:"HOSPITAL BED, SEMI-ELECTRIC, WITH ANY TYPE SIDE RAILS, WITH MATTRESS"},
-    {code:"E0271", desc:"MATTRESS, INNERSPRING"},
+    {code:"E0272", desc:"MATTRESS, INNERSPRING"},
     {code:"", desc:""},
     {code:"", desc:""},
   ],
@@ -215,6 +215,16 @@ async function createAccount(){
         email,
         createdAt: firebase.firestore.FieldValue.serverTimestamp()
       }, { merge:true });
+      try{
+        await db.collection("leaderboard").doc(cred.user.uid).set({
+          displayName: email || "Staff member",
+          email,
+          recordCount: 0,
+          patientCount: 0,
+          lastSavedAtMs: 0,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge:true });
+      }catch{}
     }
     setHomeStatus("auth-status", `Account created for ${email}.`, "status-ok");
   }catch(err){
@@ -418,63 +428,68 @@ function buildStandardRows(){
   }
 }
 
-function buildWheelchairRows(variant){
-  const tbody = document.getElementById("wc-rows");
-  const customValues = {};
-  tbody.querySelectorAll("tr[data-wc-custom-row]").forEach(tr => {
-    const row = tr.dataset.wcCustomRow;
-    customValues[row] = {
+function getWheelchairDefaultQty(code, variant){
+  const wcCode = normalizeHcpcsCode(code);
+  if(!wcCode) return "";
+  const ins = getInsuranceType();
+  const variantMainCode = normalizeHcpcsCode(WC_CODES[variant]?.[0]?.code || "");
+  if(wcCode === variantMainCode || wcCode === "K0195"){
+    return ins === "medicare_commercial" ? "13 RR" : "10 RR";
+  }
+  if(wcCode === "E0974") return "2 NU";
+  const itemType = getItemType(wcCode, ins);
+  return itemType === "rental" ? (ins === "medicare_commercial" ? "13 RR" : "10 RR") : "1 NU";
+}
+
+function getWheelchairRowValues(){
+  const values = {};
+  document.querySelectorAll("#wc-rows tr").forEach((tr, i) => {
+    values[i] = {
       code: tr.querySelector("[data-role='code']")?.value || "",
       desc: tr.querySelector("[data-role='desc']")?.value || "",
       qty: tr.querySelector("[data-role='qty']")?.value || ""
     };
   });
+  return values;
+}
+
+function buildWheelchairRows(variant, options = {}){
+  const tbody = document.getElementById("wc-rows");
+  const preserveExisting = options.preserveExisting !== false && !options.resetRows;
+  const forceDefaultQty = !!options.forceDefaultQty;
+  const existingValues = preserveExisting ? getWheelchairRowValues() : {};
+  document.querySelectorAll("[id^='wc-drop-']").forEach(drop => drop.remove());
   tbody.innerHTML = "";
-  const ins = getInsuranceType();
   WC_CODES[variant].forEach((item, i) => {
-    // Qty logic per PDF:
-    // K0001, K0195 = 10 RR (Medicaid rental)
-    // E0974, E0978, E2601/E2602, E2611/E2612 = 1 NU or 2 NU
-    let qty = "";
-    const wcCode = item.code;
-    if(!wcCode){
-      qty = "";
-    } else if(wcCode === WC_CODES[variant][0].code || wcCode === "K0195"){
-      // Main chair + leg rests = rental
-      qty = ins === "medicare_commercial" ? "13 RR" : "10 RR";
-    } else if(wcCode === "E0974"){
-      qty = "2 NU";
-    } else {
-      qty = "1 NU";
-    }
-    const customValue = customValues[i] || {};
-    const isCustomRow = !item.code && !item.desc;
+    const prior = existingValues[i];
+    const code = prior ? prior.code : item.code;
+    const desc = prior ? prior.desc : item.desc;
+    const defaultQty = getWheelchairDefaultQty(code, variant);
+    const qty = code ? (forceDefaultQty ? defaultQty : (prior ? prior.qty : defaultQty)) : "";
     const tr = document.createElement("tr");
-    if(isCustomRow) tr.dataset.wcCustomRow = String(i);
     tr.style.background = i%2===0 ? "rgba(255,255,255,.3)" : "transparent";
     tr.innerHTML = `
       <td style="text-align:center;font-size:10.5px;color:var(--rule-dk);font-weight:600">${i+1}</td>
       <td style="padding:5px 6px">
-        ${i === 0
-          ? `<div class="ac" style="position:relative">
-               <input class="wc-code-input" data-row="${i}" type="text" value="${item.code}"
-                      style="width:100%;border:none;background:transparent;font-family:'Courier Prime',monospace;font-size:12.5px;color:var(--ink);outline:none;padding:3px 4px"
-                      autocomplete="off" oninput="wcCodeSearch(this,${i})" onblur="validateWcCode(this,${i})"/>
-               <div class="drop" id="wcd${i}"></div>
-             </div>`
-          : isCustomRow
-            ? `<div class="ac" style="position:relative">
-                 <input id="wc-hcpcs-${i}" data-role="code" data-wc-custom-input type="text" value="${esc(customValue.code || "")}"
-                        style="width:100%;border:none;background:transparent;font-family:'Courier Prime',monospace;font-size:12.5px;color:var(--ink);outline:none;padding:3px 4px"
-                        autocomplete="off" oninput="wheelchairBlankSearch(this,${i}); toUpper(this)" onblur="autoFillWheelchairCustomQty(${i})"/>
-                 <div class="drop" id="wc-drop-${i}"></div>
-               </div>`
-          : `<span style="font-family:'Courier Prime',monospace;font-size:12.5px;padding:3px 6px;display:block">${item.code}</span>`
-        }
+        <div class="ac" style="position:relative">
+          <input id="wc-hcpcs-${i}" data-role="code" type="text" value="${esc(code || "")}"
+                 style="width:100%;border:none;background:transparent;font-family:'Courier Prime',monospace;font-size:12.5px;color:var(--ink);outline:none;padding:3px 4px"
+                 autocomplete="off" oninput="wheelchairBlankSearch(this,${i}); toUpper(this); onWheelchairCodeInput(${i})" onblur="autoFillWheelchairQty(${i})"/>
+          <div class="drop" id="wc-drop-${i}"></div>
+        </div>
       </td>
-      <td><input ${isCustomRow ? `id="wc-desc-${i}" data-role="desc"` : ""} type="text" value="${esc(isCustomRow ? customValue.desc || "" : item.desc)}" style="width:100%;border:none;background:transparent;font-family:'Courier Prime',monospace;font-size:12.5px;color:var(--ink);outline:none;padding:3px 4px" oninput="fitText(this,12.5,7)"/></td>
-      <td style="text-align:center"><input ${isCustomRow ? `id="wc-qty-${i}" data-role="qty"` : ""} type="text" value="${esc(isCustomRow ? customValue.qty || "" : qty)}" style="width:100%;border:none;background:transparent;font-family:'Courier Prime',monospace;font-size:12px;color:var(--ink);outline:none;padding:3px;text-align:center"/></td>`;
+      <td><input id="wc-desc-${i}" data-role="desc" type="text" value="${esc(desc || "")}" style="width:100%;border:none;background:transparent;font-family:'Courier Prime',monospace;font-size:12.5px;color:var(--ink);outline:none;padding:3px 4px" oninput="fitText(this,12.5,7)"/></td>
+      <td style="text-align:center"><input id="wc-qty-${i}" data-role="qty" type="text" value="${esc(qty || "")}" style="width:100%;border:none;background:transparent;font-family:'Courier Prime',monospace;font-size:12px;color:var(--ink);outline:none;padding:3px;text-align:center" oninput="fitText(this,12,7)"/></td>`;
     tbody.appendChild(tr);
+    const codeInput = tr.querySelector("[data-role='code']");
+    const drop = tr.querySelector(".drop");
+    if(drop && codeInput){
+      drop._linkedInput = codeInput;
+      document.body.appendChild(drop);
+    }
+    fitText(codeInput, 12.5, 7);
+    fitText(tr.querySelector("[data-role='desc']"), 12.5, 7);
+    fitText(tr.querySelector("[data-role='qty']"), 12, 7);
   });
 }
 
@@ -600,12 +615,14 @@ function syncHoyerRows(options = {}){
 }
 
 // в”Ђв”Ђ VARIANT SELECTORS в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
-function setWheelchairVariant(v){
+function setWheelchairVariant(v, options = {}){
+  const previousVariant = wcVariant;
+  const resetRows = options.resetRows !== undefined ? !!options.resetRows : v !== previousVariant;
   wcVariant = v;
   document.getElementById("wc-standard-btn").classList.toggle("active",    v==="standard");
   document.getElementById("wc-lightweight-btn").classList.toggle("active", v==="lightweight");
   document.getElementById("wc-bariatric-btn").classList.toggle("active",   v==="bariatric");
-  buildWheelchairRows(v);
+  buildWheelchairRows(v, { resetRows });
 }
 
 function setBedVariant(code){
@@ -704,7 +721,16 @@ async function wheelchairBlankSearch(el, rowIdx){
   }, 300);
 }
 
-function autoFillWheelchairCustomQty(rowIdx){
+function onWheelchairCodeInput(rowIdx){
+  const codeEl = document.getElementById(`wc-hcpcs-${rowIdx}`);
+  if(!codeEl || codeEl.value.trim()) return;
+  const descEl = document.getElementById(`wc-desc-${rowIdx}`);
+  const qtyEl = document.getElementById(`wc-qty-${rowIdx}`);
+  if(descEl) descEl.value = "";
+  if(qtyEl) qtyEl.value = "";
+}
+
+function autoFillWheelchairQty(rowIdx){
   const codeEl = document.getElementById(`wc-hcpcs-${rowIdx}`);
   const qtyEl = document.getElementById(`wc-qty-${rowIdx}`);
   if(!codeEl || !qtyEl) return;
@@ -714,13 +740,12 @@ function autoFillWheelchairCustomQty(rowIdx){
     return;
   }
   if(String(qtyEl.value || "").trim()) return;
-  const ins = getInsuranceType();
-  if(code === "E0974") qtyEl.value = "2 NU";
-  else {
-    const itemType = getItemType(code, ins);
-    qtyEl.value = itemType === "rental" ? (ins === "medicare_commercial" ? "13 RR" : "10 RR") : "1 NU";
-  }
+  qtyEl.value = getWheelchairDefaultQty(code, wcVariant);
   fitText(qtyEl, 12, 7);
+}
+
+function autoFillWheelchairCustomQty(rowIdx){
+  autoFillWheelchairQty(rowIdx);
 }
 
 // в”Ђв”Ђ WC CODE SEARCH (K0001вЂ“K0009 range) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -2118,6 +2143,7 @@ async function saveStaffProfile(){
       extension,
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     }, { merge:true });
+    try{ await syncLeaderboardProfile(profile); }catch{}
     updateStaffStatus();
     updateAuthStatus();
     syncFaxCover();
@@ -2130,6 +2156,62 @@ async function saveStaffProfile(){
 
 function getRecordLabel(record){
   return record?.patientName || `Untitled ${String(record?.form || currentForm).toUpperCase()} record`;
+}
+
+function getLeaderboardPatientKey(record){
+  const fields = record?.state?.fields || {};
+  const form = record?.state?.form || record?.form || "";
+  const oxygen = form === "oxygen";
+  const read = id => String(fields[id] || "").trim();
+  const name = oxygen ? read("oxy-pat-name") : (read("patient_name") || String(record?.patientName || "").trim());
+  const dob = oxygen ? read("oxy-dob") : (read("dob") || String(record?.patientDob || "").trim());
+  const phone = oxygen ? read("oxy-phone") : read("phone");
+  const mobile = oxygen ? read("oxy-mobile") : "";
+  const insuranceId = oxygen ? "" : read("insurance_id");
+  const key = [name.toLowerCase().replace(/\s+/g, " "), normalizeDob(dob), insuranceId.toLowerCase(), String(phone || mobile).replace(/\D/g, "")]
+    .filter(Boolean)
+    .join("|");
+  return key || (record?.id ? `record:${record.id}` : "");
+}
+
+async function syncLeaderboardEntry(){
+  if(!firebaseReady || !db || !authUser) return;
+  const records = Array.isArray(cloudRecordsCache) ? cloudRecordsCache : [];
+  const patients = new Set(records.map(getLeaderboardPatientKey).filter(Boolean));
+  const latest = records.reduce((max, record) => Math.max(max, Number(record?.savedAtMs || record?.savedAt || 0)), 0);
+  const profile = getStaffProfile() || {};
+  await withCloudTimeout(
+    db.collection("leaderboard").doc(authUser.uid).set({
+      displayName: profile.accountName || getStaffDisplayName(profile) || authUser.email || "Staff member",
+      email: authUser.email || "",
+      recordCount: records.length,
+      patientCount: patients.size,
+      lastSavedAtMs: latest,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, { merge:true }),
+    12000
+  );
+  await withCloudTimeout(
+    db.collection("users").doc(authUser.uid).set({
+      recordCount: records.length,
+      patientCount: patients.size,
+      lastSavedAtMs: latest,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, { merge:true }),
+    12000
+  );
+}
+
+async function syncLeaderboardProfile(profile){
+  if(!firebaseReady || !db || !authUser) return;
+  await withCloudTimeout(
+    db.collection("leaderboard").doc(authUser.uid).set({
+      displayName: profile?.accountName || getStaffDisplayName(profile) || authUser.email || "Staff member",
+      email: authUser.email || "",
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, { merge:true }),
+    12000
+  );
 }
 
 function getPatientDobValue(){
@@ -2236,6 +2318,7 @@ async function refreshCloudRecords(){
       12000
     );
     cloudRecordsCache = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    try{ await syncLeaderboardEntry(); }catch{}
     renderSavedRecords();
     renderCloudRecords();
     renderDwoPackageBuilder();

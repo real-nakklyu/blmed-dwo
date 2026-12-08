@@ -21,6 +21,7 @@
         <div class="portal-nav">
           <a class="btn btn-manual portal-link" href="manual.html">User Manual</a>
           <a class="btn btn-ghost portal-link" href="records.html">Saved Records</a>
+          <a class="btn btn-ghost portal-link" href="leaderboard.html">Leaderboard</a>
           <a class="btn btn-ghost portal-link" href="profile.html">Profile</a>
           <button class="btn btn-stamp" type="button" onclick="portalSignOut()">Sign Out</button>
         </div>
@@ -47,6 +48,22 @@
           <a class="btn btn-stamp portal-link" href="profile.html">Set Up Your Profile</a>
         </div>
       </article>
+
+      <section class="portal-section leaderboard-section leaderboard-personal-section" aria-labelledby="home-leaderboard-title">
+        <div class="section-heading">
+          <div>
+            <h2 id="home-leaderboard-title">Your Monthly Rank</h2>
+            <p>Keep your place climbing by saving completed DWO records this month.</p>
+          </div>
+          <a class="btn btn-stamp portal-link" href="leaderboard.html">View Leaderboard</a>
+        </div>
+        <div class="leaderboard-personal" id="leaderboard-personal">
+          <strong id="leaderboard-your-rank">—</strong>
+          <span id="leaderboard-your-period">Monthly rank</span>
+          <small id="leaderboard-your-score">Loading your score...</small>
+        </div>
+        <div class="portal-status" id="leaderboard-status">Loading leaderboard...</div>
+      </section>
 
       <div class="portal-grid three">
         <a class="portal-link" href="form.html?form=standard">

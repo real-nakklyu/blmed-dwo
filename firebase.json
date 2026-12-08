@@ -1,5 +1,18 @@
 {
+  "functions": {
+    "source": "functions"
+  },
   "firestore": {
     "rules": "firebase-firestore.rules"
+  },
+  "hosting": {
+    "site": "blmeddwo",
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      "functions/**"
+    ]
   }
 }

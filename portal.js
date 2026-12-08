@@ -10,14 +10,18 @@
 
   let auth = null;
   let db = null;
+  let cloudFunctions = null;
   let authUser = null;
   let recordsCache = [];
   let recordsIndexCache = [];
+  let leaderboardCache = [];
+  let leaderboardMode = "monthly";
   let userProfileCache = {};
   let pendingShortcutDwo = null;
   const MAX_SHORTCUT_ITEMS = 6;
   const MAX_PINNED_ITEMS = 12;
   const THEME_STORAGE_KEY = "bl_dwo_theme_v1";
+  const LEADERBOARD_TIME_ZONE = "America/New_York";
 
   function esc(value){
     return String(value || "")
@@ -109,6 +113,225 @@
 
   function getRecordSavedAt(record){
     return Number(record?.savedAtMs || record?.savedAt || 0);
+  }
+
+  function getMonthKeyFromMillis(value){
+    const millis = Number(value) || 0;
+    if(!millis) return "";
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: LEADERBOARD_TIME_ZONE,
+      year: "numeric",
+      month: "2-digit"
+    }).formatToParts(new Date(millis));
+    const year = parts.find(part => part.type === "year")?.value || "";
+    const month = parts.find(part => part.type === "month")?.value || "";
+    return year && month ? `${year}-${month}` : "";
+  }
+
+  function getCurrentLeaderboardMonth(){
+    return getMonthKeyFromMillis(Date.now());
+  }
+
+  function formatLeaderboardMonth(monthKey){
+    const match = String(monthKey || "").match(/^(\d{4})-(\d{2})$/);
+    if(!match) return "This month";
+    return new Intl.DateTimeFormat([], { month:"long", year:"numeric", timeZone: LEADERBOARD_TIME_ZONE })
+      .format(new Date(Number(match[1]), Number(match[2]) - 1, 1));
+  }
+
+  function getLeaderboardDisplayName(profile, user = authUser){
+    return String(
+      profile?.accountName ||
+      [profile?.firstName, profile?.lastName].filter(Boolean).join(" ").trim() ||
+      String(user?.email || "") ||
+      "Staff member"
+    ).trim();
+  }
+
+  function getLeaderboardPatientKey(record){
+    const patient = getPatientFromRecord(record);
+    return patient?.key || (record?.id ? `record:${record.id}` : "");
+  }
+
+  function getUniquePatientCount(records){
+    return new Set(records.map(getLeaderboardPatientKey).filter(Boolean)).size;
+  }
+
+  async function syncLeaderboardProfile(profile){
+    if(!authUser || !db) return;
+    await withTimeout(
+      db.collection("leaderboard").doc(authUser.uid).set({
+        displayName: getLeaderboardDisplayName(profile),
+        email: authUser.email || "",
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      }, { merge:true }),
+      12000
+    );
+  }
+
+  async function syncLeaderboardEntry(records, profile){
+    if(!authUser || !db) return;
+    const savedRecords = Array.isArray(records) ? records : [];
+    const lastSavedAtMs = savedRecords.reduce((latest, record) => Math.max(latest, getRecordSavedAt(record)), 0);
+    await withTimeout(
+      db.collection("leaderboard").doc(authUser.uid).set({
+        displayName: getLeaderboardDisplayName(profile),
+        email: authUser.email || "",
+        recordCount: savedRecords.length,
+        patientCount: getUniquePatientCount(savedRecords),
+        lastSavedAtMs,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      }, { merge:true }),
+      12000
+    );
+    await withTimeout(
+      db.collection("users").doc(authUser.uid).set({
+        recordCount: savedRecords.length,
+        patientCount: getUniquePatientCount(savedRecords),
+        lastSavedAtMs,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      }, { merge:true }),
+      12000
+    );
+  }
+
+  function renderLeaderboard(){
+    const list = document.getElementById("leaderboard-list");
+    const summary = document.getElementById("leaderboard-summary");
+    const personal = document.getElementById("leaderboard-personal");
+    const personalRank = document.getElementById("leaderboard-your-rank");
+    const personalScore = document.getElementById("leaderboard-your-score");
+    const personalPeriod = document.getElementById("leaderboard-your-period");
+    const title = document.getElementById("leaderboard-title");
+    const description = document.getElementById("leaderboard-description");
+    const season = document.getElementById("leaderboard-season");
+    const isMonthly = leaderboardMode === "monthly";
+    const monthLabel = formatLeaderboardMonth(getCurrentLeaderboardMonth());
+    const yourIndex = leaderboardCache.findIndex(item => item.id === authUser?.uid);
+    const yourEntry = yourIndex >= 0 ? leaderboardCache[yourIndex] : null;
+    if(title) title.textContent = isMonthly ? `${monthLabel} Rankings` : "All-Time Rankings";
+    if(description) description.textContent = isMonthly
+      ? "Rankings reset at the start of each month. Unique patients are shown as a second measure."
+      : "Rankings are based on every saved DWO record. Unique patients are shown as a second measure.";
+    if(season) season.textContent = isMonthly ? monthLabel : "All time";
+    document.querySelectorAll("[data-leaderboard-mode]").forEach(button => {
+      const active = button.dataset.leaderboardMode === leaderboardMode;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    if(personal){
+      personalRank.textContent = yourEntry ? `#${yourIndex + 1}` : "—";
+      if(personalPeriod) personalPeriod.textContent = isMonthly ? "Monthly rank" : "All-time rank";
+      personalScore.textContent = yourEntry
+        ? `${Number(yourEntry.recordCount || 0)} DWOs ${isMonthly ? "this month" : "all time"} · ${Number(yourEntry.patientCount || 0)} unique patients`
+        : isMonthly ? "Save a DWO this month to join the rankings." : "Save a DWO to join the rankings.";
+    }
+    if(!list || !summary) return;
+    if(!leaderboardCache.length){
+      summary.innerHTML = "";
+      list.innerHTML = `<div class="leaderboard-empty">No ${isMonthly ? "monthly" : "all-time"} scores yet. Save a DWO to start the board.</div>`;
+      return;
+    }
+    const totalRecords = leaderboardCache.reduce((sum, item) => sum + Number(item.recordCount || 0), 0);
+    const totalPatients = leaderboardCache.reduce((sum, item) => sum + Number(item.patientCount || 0), 0);
+    summary.innerHTML = `
+      <div class="leaderboard-stat"><strong>${totalRecords}</strong><span>${isMonthly ? "Monthly DWOs" : "Team DWOs"}</span></div>
+      <div class="leaderboard-stat"><strong>${totalPatients}</strong><span>${isMonthly ? "Monthly patients" : "Patients saved"}</span></div>
+      <div class="leaderboard-stat"><strong>${yourIndex >= 0 ? `#${yourIndex + 1}` : "—"}</strong><span>${isMonthly ? "Your monthly rank" : "Your rank"}</span></div>`;
+    list.innerHTML = leaderboardCache.map((item, index) => {
+      const rank = index + 1;
+      const isYou = item.id === authUser?.uid;
+      const topClass = rank <= 3 ? ` leaderboard-top-${rank}` : "";
+      return `
+        <div class="leaderboard-row${isYou ? " leaderboard-you" : ""}${topClass}">
+          <div class="leaderboard-rank">${rank}</div>
+          <div class="leaderboard-person">
+            <strong>${esc(item.displayName || item.email || "Staff member")}</strong>
+            ${isYou ? `<span class="leaderboard-you-label">You</span>` : ""}
+          </div>
+          <div class="leaderboard-count"><strong>${Number(item.recordCount || 0)}</strong><span>DWOs</span></div>
+          <div class="leaderboard-count"><strong>${Number(item.patientCount || 0)}</strong><span>Patients</span></div>
+        </div>`;
+    }).join("");
+  }
+
+  async function syncCurrentUserLeaderboard(profile){
+    const snap = await withTimeout(
+      db.collection("users").doc(authUser.uid).collection("records").orderBy("savedAtMs", "desc").get(),
+      12000
+    );
+    const records = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    await syncLeaderboardEntry(records, profile || userProfileCache);
+  }
+
+  async function loadLeaderboardRows(){
+    const aggregateRef = leaderboardMode === "monthly"
+      ? db.collection("leaderboardMonths").doc(getCurrentLeaderboardMonth()).collection("users")
+      : db.collection("leaderboard");
+    const [usersSnap, leaderboardSnap] = await Promise.all([
+      withTimeout(db.collection("users").get(), 12000),
+      withTimeout(aggregateRef.get(), 12000)
+    ]);
+    const aggregateById = new Map(leaderboardSnap.docs.map(doc => [doc.id, doc.data() || {}]));
+    const entries = new Map(usersSnap.docs.map(doc => {
+      const profile = doc.data() || {};
+      const aggregate = aggregateById.get(doc.id) || {};
+      const monthly = leaderboardMode === "monthly";
+      return [doc.id, {
+        id: doc.id,
+        ...profile,
+        ...aggregate,
+        recordCount: monthly ? Number(aggregate.recordCount || 0) : Number(aggregate.recordCount ?? profile.recordCount ?? 0),
+        patientCount: monthly ? Number(aggregate.patientCount || 0) : Number(aggregate.patientCount ?? profile.patientCount ?? 0),
+        displayName: aggregate.displayName || getLeaderboardDisplayName(profile, { email: profile.email }),
+        email: aggregate.email || profile.email || ""
+      }];
+    }));
+    leaderboardSnap.docs.forEach(doc => {
+      if(entries.has(doc.id)) return;
+      entries.set(doc.id, { id: doc.id, ...doc.data() });
+    });
+    leaderboardCache = Array.from(entries.values())
+      .sort((a,b) => Number(b.recordCount || 0) - Number(a.recordCount || 0) || Number(b.patientCount || 0) - Number(a.patientCount || 0) || String(a.displayName || a.email || "").localeCompare(String(b.displayName || b.email || "")));
+    renderLeaderboard();
+  }
+
+  async function setLeaderboardMode(mode){
+    leaderboardMode = mode === "all-time" ? "all-time" : "monthly";
+    const status = document.getElementById("leaderboard-status");
+    if(status) status.textContent = "Loading leaderboard...";
+    try{
+      await loadLeaderboardRows();
+      if(status) status.textContent = leaderboardCache.length ? "Updated from saved office records." : "No scores for this view yet.";
+      if(status) status.className = `portal-status${leaderboardCache.length ? " status-ok" : " status-warn"}`;
+    }catch(err){
+      if(status){
+        status.textContent = getFriendlyCloudMessage(err, "Leaderboard could not be loaded right now.");
+        status.className = "portal-status status-warn";
+      }
+    }
+  }
+
+  async function refreshLeaderboard(profile, records){
+    const status = document.getElementById("leaderboard-status");
+    if(!document.getElementById("leaderboard-list") && !document.getElementById("leaderboard-personal")) return;
+    try{
+      if(status) status.textContent = "Loading leaderboard...";
+      if(Array.isArray(records)) await syncLeaderboardEntry(records, profile || userProfileCache);
+      await loadLeaderboardRows();
+      if(status) status.textContent = leaderboardCache.length ? "Updated from saved office records." : "No office scores yet.";
+      if(status) status.className = `portal-status${leaderboardCache.length ? " status-ok" : " status-warn"}`;
+      if(!Array.isArray(records)){
+        syncCurrentUserLeaderboard(profile || userProfileCache)
+          .then(() => loadLeaderboardRows())
+          .catch(() => {});
+      }
+    }catch(err){
+      if(status){
+        status.textContent = getFriendlyCloudMessage(err, "Leaderboard could not be loaded right now.");
+        status.className = "portal-status status-warn";
+      }
+    }
   }
 
   function getFieldValue(fields, id){
@@ -368,7 +591,7 @@
           seedRecord: pendingShortcutDwo.recordId,
           seedType: pendingShortcutDwo.sourceType
         });
-    window.location.href = `form.html?${query.toString()}`;
+    redirectTo(`form.html?${query.toString()}`);
   }
 
   function getFriendlyAuthMessage(err, fallback){
@@ -422,6 +645,7 @@
     if(!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
     auth = firebase.auth();
     db = firebase.firestore();
+    cloudFunctions = typeof firebase.functions === "function" ? firebase.functions() : null;
     return true;
   }
 
@@ -530,6 +754,7 @@
     try{
       await withTimeout(db.collection("users").doc(authUser.uid).set(payload, { merge:true }), 12000);
       userProfileCache = { ...userProfileCache, ...payload };
+      try{ await syncLeaderboardProfile(userProfileCache); }catch{}
       setStatus("profile-status", "Profile saved successfully.", "status-ok");
     }catch(err){
       setStatus("profile-status", getFriendlyCloudMessage(err, "Profile could not be saved."), "status-warn");
@@ -743,6 +968,7 @@
       await fetchRecords();
       renderRecords();
       renderShortcuts();
+      await refreshLeaderboard(userProfileCache, recordsCache);
       setStatus(
         "records-status",
         recordsCache.length ? `${recordsCache.length} records loaded. Search patient, doctor, insurance, HCPCS, diagnosis, or form type.` : "No records saved yet.",
@@ -879,6 +1105,16 @@
         emailVerified: false,
         createdAt: firebase.firestore.FieldValue.serverTimestamp()
       }, { merge:true }), 12000);
+      try{
+        await withTimeout(db.collection("leaderboard").doc(cred.user.uid).set({
+          displayName: email || "Staff member",
+          email,
+          recordCount: 0,
+          patientCount: 0,
+          lastSavedAtMs: 0,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge:true }), 12000);
+      }catch{}
       await withTimeout(cred.user.sendEmailVerification(), 12000);
       setStatus("signup-status", "Account created. Check your email for the verification link.", "status-ok");
       redirectToVerify(email);
@@ -1036,7 +1272,10 @@
     if(page === "home" || page === "manual"){
       renderHome(authUser, {});
       loadProfile()
-        .then(profile => renderHome(authUser, profile))
+        .then(profile => {
+          renderHome(authUser, profile);
+          return refreshLeaderboard(profile);
+        })
         .catch(() => renderHome(authUser, {}));
       return;
     }
@@ -1052,10 +1291,18 @@
           if(document.getElementById("profile-first-name")) document.getElementById("profile-first-name").value = profile.firstName || "";
           if(document.getElementById("profile-last-name")) document.getElementById("profile-last-name").value = profile.lastName || "";
           if(document.getElementById("profile-extension")) document.getElementById("profile-extension").value = profile.extension || "";
+          return refreshLeaderboard(profile);
         })
         .catch(() => {
           setStatus("profile-status", "Signed-in email loaded. Profile details can be updated here.", "");
         });
+      return;
+    }
+
+    if(page === "leaderboard"){
+      loadProfile()
+        .then(profile => refreshLeaderboard(profile))
+        .catch(() => refreshLeaderboard({}));
       return;
     }
 
@@ -1157,7 +1404,7 @@
   window.portalChangePassword = changePassword;
   window.portalDeleteRecord = deleteRecord;
   window.portalOpenRecord = function(recordId){
-    window.location.href = `form.html?record=${encodeURIComponent(recordId)}`;
+    redirectTo(`form.html?record=${encodeURIComponent(recordId)}`);
   };
   window.portalCloneRecord = function(recordId, label){
     openShortcutDwoModal(recordId, "record", label || "saved record");
@@ -1169,4 +1416,5 @@
   window.portalTogglePinnedDoctor = togglePinnedDoctor;
   window.portalUnpinPatient = unpinPatient;
   window.portalUnpinDoctor = unpinDoctor;
+  window.portalSetLeaderboardMode = setLeaderboardMode;
 })();
