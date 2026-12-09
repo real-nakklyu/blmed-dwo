@@ -4098,15 +4098,17 @@ function setFaxMode(enabled){
   syncFaxCover();
 }
 
-function handleFaxPrint(){
+async function handleFaxPrint(){
   const missing = refreshChecklist();
   if(missing.length){
     focusMissingField(missing[0]);
     setWorkflowMessage("checklist-status", `Fax printing is paused until the highlighted fields are filled. Start with ${missing[0].label}.`, "status-warn");
     return;
   }
+  const saved = await saveRecordPackage();
+  if(!saved) return;
   if(getSelectedPackageRecords().length){
-    handleMultiDwoFaxPrint();
+    await handleMultiDwoFaxPrint();
     return;
   }
   captureCurrentFormPreferences();
@@ -4201,7 +4203,7 @@ function buildMultiDwoPackageHtml(packageRecords){
   return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${getPatientFileBase()} PACKAGE</title>${stylesheetMarkup}<style>${packageStyle}</style></head><body class="fax-cover-enabled">${coverHtml}${paperHtml}</body></html>`;
 }
 
-function handleMultiDwoFaxPrint(){
+async function handleMultiDwoFaxPrint(){
   const savedPackageRecords = getSelectedPackageRecords();
   if(!savedPackageRecords.length){
     renderDwoPackageBuilder();
@@ -4241,13 +4243,13 @@ async function saveRecordPackage(){
   if(!firebaseReady || !db || !authUser){
     setWorkflowMessage("record-status", "Sign in from the home page before saving to cloud records.", "status-warn");
     setHomeStatus("auth-status", "Sign in before saving cloud records.", "status-warn");
-    return;
+    return false;
   }
   const missing = refreshChecklist();
   if(missing.length){
     focusMissingField(missing[0]);
     setWorkflowMessage("checklist-status", `Saving is paused until the highlighted fields are filled. Start with ${missing[0].label}.`, "status-warn");
-    return;
+    return false;
   }
   try{
     captureCurrentFormPreferences();
@@ -4268,8 +4270,10 @@ async function saveRecordPackage(){
     await refreshCloudRecords();
     setWorkflowMessage("record-status", `Saved ${getRecordLabel(record)} to cloud records.`, "status-ok");
     setRecordsPageStatus(`${getRecordLabel(record)} is saved and searchable in cloud records.`, "status-ok");
+    return true;
   }catch(error){
     setWorkflowMessage("record-status", getCloudErrorMessage(error, "Cloud save failed. Please check your connection and try again."), "status-warn");
+    return false;
   }
 }
 
