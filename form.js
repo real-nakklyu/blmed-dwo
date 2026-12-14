@@ -164,7 +164,7 @@ const BED_CODES = {
   ],
   E0261: [
     {code:"E0261", desc:"HOSPITAL BED, SEMI-ELECTRIC, WITH ANY TYPE SIDE RAILS, WITH MATTRESS"},
-    {code:"E0271", desc:"MATTRESS, INNERSPRING"},
+    {code:"E0272", desc:"MATTRESS, INNERSPRING"},
     {code:"", desc:""},
     {code:"", desc:""},
   ],
@@ -437,6 +437,7 @@ function getWheelchairDefaultQty(code, variant){
     return ins === "medicare_commercial" ? "13 RR" : "10 RR";
   }
   if(wcCode === "E0974") return "2 NU";
+  if(["E0978", "E2601", "E2611"].includes(wcCode)) return "1 NU";
   const itemType = getItemType(wcCode, ins);
   return itemType === "rental" ? (ins === "medicare_commercial" ? "13 RR" : "10 RR") : "1 NU";
 }
